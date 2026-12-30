@@ -1,8 +1,8 @@
-# SarthiDesk — the institute-first WhatsApp CRM in Rust
+# SarthiDesk — the school & institute WhatsApp CRM in Rust
 
 **Sarthi** (सारथी) is the guide who drives the chariot so the warrior can
-focus on the battle. SarthiDesk drives your institute's WhatsApp office —
-fees, admissions, parents — so you can focus on teaching.
+focus on the battle. SarthiDesk drives your school or institute's WhatsApp office —
+attendance alerts, fees, admissions, parents — so you can focus on teaching.
 
 Free and open source (MIT). One small Rust binary. No subscription to use
 the software; you only pay Meta's per-message charges, shown to you
@@ -10,7 +10,7 @@ the software; you only pay Meta's per-message charges, shown to you
 
 ## Why this exists
 
-Indian coaching institutes, tutors and small schools run on WhatsApp — and
+Indian schools, coaching institutes and tutors run on WhatsApp — and
 lose money inside it:
 
 - Fee reminders are typed one parent at a time, or forgotten.
@@ -20,7 +20,7 @@ lose money inside it:
 
 Generic CRMs are built for sales teams. School ERPs are heavy and costly.
 SarthiDesk is built for exactly one workflow, by someone who runs it:
-**students, parents, fees, admissions — on WhatsApp, safely.**
+**students, parents, attendance, fees, admissions — on WhatsApp, safely.**
 
 ## Why it matters
 
@@ -43,8 +43,15 @@ SarthiDesk is built for exactly one workflow, by someone who runs it:
 - **Fee reminders** — due list, opt-in filter, skipped count, mock or Cloud API adapter
 - **Admission pipeline** — one stage at a time, no skipping, stage counts
 - **Broadcast guardrails** — opted-in only, daily quality limit enforced
+- **School workflows** — built for schools, not only coaching:
+  - Classes & sections: circulars to one class, or one section (9-B)
+  - Attendance: absent marked → absence alert to opted-in parent same morning; consecutive-absence streak tracked
+  - Homework notices, exam reminders, PTM reminders (utility templates, Hindi/English)
+  - Transport delay notice to parents on that bus route only
+  - Emergency closure broadcast — explicit confirmation required, opt-in only, daily limit enforced
+  - Fee receipt on payment; safeguarding: parent opt-in only, STOP honoured, students not messaged directly by default
 - **Automation rules engine** — triggers → actions, integrated:
-  - Triggers: fee due, admission stage change, keyword reply, STOP, payment marked
+  - Triggers: fee due, admission stage change, keyword reply, STOP, payment marked, absent marked, homework assigned, exam scheduled, PTM scheduled, emergency closure, transport delay
   - Actions: send template (opt-in only), move pipeline, assign staff, tag contact
   - Disabled rules never run; every run written to the audit log
 - **Audit log + TSV persistence** — zero dependencies, builds offline
@@ -70,6 +77,10 @@ Dashboard: contacts=3 opted_in=2 unread=1 fees_due=₹3000
 Pipeline: {"demo": 1, "paid": 0, "enquiry": 0, "fee_due": 0, "admitted": 0}
 Automation: rule 'fees keyword' sent template fee_reminder to +919999900001
 Automation: rule 'paid tag' tagged paid
+School absence alert sent: true
+School homework circular (9-B): 2
+School PTM reminder (9-B): 2
+School emergency closure unconfirmed blocked: true
 ```
 
 Full step-by-step installation, Meta WhatsApp setup, costs and
@@ -85,14 +96,14 @@ pipelines, broadcasts, automations) were learned by reading the
 open-source [wacrm](https://github.com/ArnasDon/wacrm) project (MIT)
 as reference; no wacrm code, assets or branding were copied.
 Zero external crates: the whole core builds offline into one binary,
-with 13 tests covering opt-in, cost, pipeline, broadcast guardrails
-and automation.
+with 19 tests covering opt-in, cost, pipeline, broadcast guardrails,
+automation and school workflows.
 
 ## Architecture
 
 ```text
 src/lib.rs    Core: contacts, ledger, inbox, templates, fees, pipeline,
-              broadcasts, automation rules, adapters, persistence
+              broadcasts, automation, school workflows, adapters, persistence
 src/main.rs   CLI (demo / cost / serve) + local web UI
 prototype-python/  Earlier Python prototype, kept for reference
 ```
@@ -104,7 +115,7 @@ with human handoff and evaluation guardrails.
 ## Open source, with paid help if you want it
 
 The software is MIT — free forever, fork it, sell services around it.
-If you run an institute and want it done for you, Md offers:
+If you run a school or institute and want it done for you, Md offers:
 
 - **Setup ₹9,999–14,999** — Meta business/WABA, number, templates, training (Hindi/English)
 - **Care ₹1,999–2,999/month** — hosting, support, updates

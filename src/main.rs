@@ -25,6 +25,12 @@ fn demo() {
     for line in crm.run_automations(&Event::Keyword(asha, "fees".into()), &mut mock) { println!("Automation: {line}"); }
     let fee_id = crm.fees[0].id;
     for line in crm.mark_fee_paid(fee_id, &mut mock) { println!("Automation: {line}"); }
+    // School demo: absence alert, homework circular, PTM, transport, closure guardrail
+    crm.seed_school_templates(); crm.set_section(asha, "B"); crm.set_section(ravi, "B");
+    println!("School absence alert sent: {}", crm.mark_attendance(ravi, "2026-12-30", false, &mut mock).unwrap());
+    println!("School homework circular (9-B): {}", crm.homework_notice("9", Some("B"), "Maths Ch 5 Q1-10", 250, &mut mock).unwrap());
+    println!("School PTM reminder (9-B): {}", crm.ptm_reminder("9", Some("B"), "10 Jan", "10:00", 250, &mut mock).unwrap());
+    println!("School emergency closure unconfirmed blocked: {}", crm.emergency_closure("heavy rain", false, 250, &mut mock).is_err());
     crm.save("sarthidesk.tsv").ok();
 }
 
@@ -42,7 +48,7 @@ fn serve(port: u16) {
             let cost = cost_preview(100, Category::Utility, 0);
             let body = format!("<!doctype html><html><head><meta charset=utf-8><title>SarthiDesk</title>\
 <style>body{{font-family:system-ui;margin:2rem;background:#fff8ec}}</style></head><body>\
-<h1>SarthiDesk — institute WhatsApp CRM (Rust)</h1>\
+<h1>SarthiDesk — school + institute WhatsApp CRM (Rust)</h1>\
 <p>Contacts {contacts} · Opted in {opted} · Unread {unread} · Fees due ₹{fees}</p>\
 <p>Cost before send: 100 utility = ₹{} incl GST</p></body></html>", cost.total_inr);
             let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",

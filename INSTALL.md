@@ -52,6 +52,16 @@ One self-contained binary; copy it anywhere.
 
 ---
 
+## School setup notes
+
+Schools and coaching institutes use the same install. For a school:
+add parents as contacts with class + section (e.g. 9-B), record opt-in
+at admission, seed the school templates (`absence_alert`,
+`homework_notice`, `exam_reminder`, `ptm_reminder`, `transport_delay`,
+`emergency_closure`, `fee_receipt`) and get each approved in Meta
+template manager before live sending. Tag bus parents `route:R2` etc.
+Emergency closure always asks for explicit confirmation before sending.
+
 ## Path B — Connect real WhatsApp (Meta Cloud API)
 
 > v0.1.0 builds the exact Cloud API payload and verifies credentials;

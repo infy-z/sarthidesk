@@ -99,13 +99,13 @@ fn esc(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"") }
 pub struct Crm {
     pub contacts: Vec<Contact>, pub ledger: Vec<LedgerEntry>,
     pub conversations: Vec<Conversation>, pub templates: Vec<Template>,
-    pub fees: Vec<Fee>, pub deals: Vec<Deal>, pub audit: Vec<String>, pub rules: Vec<Rule>,
+    pub fees: Vec<Fee>, pub deals: Vec<Deal>, pub audit: Vec<String>, pub rules: Vec<Rule>, pub attendance: Vec<Attendance>, pub sections: HashMap<usize,String>,
     next_id: usize,
 }
 impl Default for Crm { fn default() -> Self { Self::new() } }
 impl Crm {
     pub fn new() -> Self { Crm { contacts: vec![], ledger: vec![], conversations: vec![],
-        templates: vec![], fees: vec![], deals: vec![], audit: vec![], rules: vec![], next_id: 1 } }
+        templates: vec![], fees: vec![], deals: vec![], audit: vec![], rules: vec![], attendance: vec![], sections: HashMap::new(), next_id: 1 } }
     fn id(&mut self) -> usize { let i = self.next_id; self.next_id += 1; i }
 
     pub fn add_contact(&mut self, name: &str, phone: &str, tags: Vec<String>, student: &str, class_name: &str) -> usize {
@@ -254,21 +254,27 @@ impl Crm {
 
 // ---- Automation rules engine (integrated, zero-dep) ----
 #[derive(Clone, Debug, PartialEq)]
-pub enum Trigger { FeeDue, StageChanged(String), Keyword(String), Stop, PaymentMarked }
+pub enum Trigger { FeeDue, StageChanged(String), Keyword(String), Stop, PaymentMarked, AbsentMarked, HomeworkAssigned, ExamScheduled, PtmScheduled, EmergencyClosure, TransportDelay }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action { SendTemplate(String), MovePipeline(String), Assign(String), Tag(String) }
 #[derive(Clone, Debug)]
 pub struct Rule { pub id: usize, pub name: String, pub trigger: Trigger, pub action: Action, pub enabled: bool }
 #[derive(Clone, Debug)]
-pub enum Event { FeeDue(usize), StageChanged(usize, String), Keyword(usize, String), Stop(usize), PaymentMarked(usize) }
+pub enum Event { FeeDue(usize), StageChanged(usize, String), Keyword(usize, String), Stop(usize), PaymentMarked(usize), AbsentMarked(usize), HomeworkAssigned(usize), ExamScheduled(usize), PtmScheduled(usize), EmergencyClosure(usize), TransportDelay(usize) }
 impl Event {
-    fn contact_id(&self) -> usize { match self { Event::FeeDue(c)|Event::StageChanged(c,_)|Event::Keyword(c,_)|Event::Stop(c)|Event::PaymentMarked(c) => *c } }
+    fn contact_id(&self) -> usize { match self { Event::FeeDue(c)|Event::StageChanged(c,_)|Event::Keyword(c,_)|Event::Stop(c)|Event::PaymentMarked(c)|Event::AbsentMarked(c)|Event::HomeworkAssigned(c)|Event::ExamScheduled(c)|Event::PtmScheduled(c)|Event::EmergencyClosure(c)|Event::TransportDelay(c) => *c } }
     fn matches(&self, t: &Trigger) -> bool { match (self, t) {
         (Event::FeeDue(_), Trigger::FeeDue) => true,
         (Event::StageChanged(_, s), Trigger::StageChanged(w)) => s == w,
         (Event::Keyword(_, k), Trigger::Keyword(w)) => k.trim().eq_ignore_ascii_case(w),
         (Event::Stop(_), Trigger::Stop) => true,
         (Event::PaymentMarked(_), Trigger::PaymentMarked) => true,
+        (Event::AbsentMarked(_), Trigger::AbsentMarked) => true,
+        (Event::HomeworkAssigned(_), Trigger::HomeworkAssigned) => true,
+        (Event::ExamScheduled(_), Trigger::ExamScheduled) => true,
+        (Event::PtmScheduled(_), Trigger::PtmScheduled) => true,
+        (Event::EmergencyClosure(_), Trigger::EmergencyClosure) => true,
+        (Event::TransportDelay(_), Trigger::TransportDelay) => true,
         _ => false } }
 }
 impl Crm {
@@ -311,6 +317,104 @@ impl Crm {
         let cid = self.fees.iter().find(|f| f.id == fee_id).map(|f| f.contact_id);
         if let Some(f) = self.fees.iter_mut().find(|f| f.id == fee_id) { f.paid = true; }
         match cid { Some(c) => self.run_automations(&Event::PaymentMarked(c), adapter), None => vec![] }
+    }
+}
+
+// ---- School workflows (schools + coaching institutes) ----
+// Researched 2026-12-30 vs Indian school ERPs: absence alerts, homework,
+// exam/PTM reminders, transport delay, emergency closure, fee receipts,
+// class/section circulars are the daily parent-communication load.
+// Safeguarding: parent opt-in only, STOP honoured, no student numbers
+// messaged directly by default, emergency needs explicit confirmation.
+#[derive(Clone, Debug)]
+pub struct Attendance { pub contact_id: usize, pub date: String, pub present: bool }
+impl Crm {
+    pub fn set_section(&mut self, cid: usize, section: &str) { self.sections.insert(cid, section.into()); }
+    pub fn section_of(&self, cid: usize) -> &str { self.sections.get(&cid).map(|s| s.as_str()).unwrap_or("") }
+    /// Opted-in parents of a class, optionally one section (e.g. "9","B").
+    pub fn class_recipients(&self, class_name: &str, section: Option<&str>) -> Vec<Contact> {
+        self.contacts.iter().filter(|c| c.opted_in && c.class_name == class_name
+            && section.map(|s| self.section_of(c.id) == s).unwrap_or(true)).cloned().collect()
+    }
+    pub fn seed_school_templates(&mut self) {
+        for (name, body) in [
+            ("absence_alert", "Namaste {{1}}, {{2}} aaj school mein absent marked hai. Galti ho to class teacher ko batayein."),
+            ("homework_notice", "Namaste {{1}}, {{2}} ka homework: {{3}}. Kal tak complete karein."),
+            ("exam_reminder", "Namaste {{1}}, {{2}} ka exam {{3}} ko hai. Admit card saath layein."),
+            ("ptm_reminder", "Namaste {{1}}, PTM {{2}} ko {{3}} baje hai. Aapki upasthiti zaroori hai."),
+            ("transport_delay", "Namaste {{1}}, bus route {{2}} aaj {{3}} minute late hai. Dhanyavaad."),
+            ("emergency_closure", "Namaste {{1}}, school aaj band rahega: {{2}}. Surakshit rahein."),
+            ("fee_receipt", "Namaste {{1}}, fees ₹{{2}} mil gayi. Dhanyavaad."),
+        ] { if !self.templates.iter().any(|t| t.name == name) { self.create_template(name, Category::Utility, body); } }
+    }
+    fn template_by_name(&self, name: &str) -> Option<Template> { self.templates.iter().find(|t| t.name == name).cloned() }
+    /// Mark attendance; absent + opted-in parent gets absence_alert same morning.
+    pub fn mark_attendance(&mut self, cid: usize, date: &str, present: bool, adapter: &mut dyn Adapter) -> Result<bool, String> {
+        self.attendance.push(Attendance { contact_id: cid, date: date.into(), present });
+        if present { return Ok(false); }
+        let mut sent = false;
+        if let Some(c) = self.contact(cid).cloned() {
+            if c.opted_in {
+                if let Some(t) = self.template_by_name("absence_alert") {
+                    adapter.send_template(&c.phone, &t.name, &[c.name.clone(), c.student.clone()])?; sent = true;
+                }
+            }
+        }
+        self.audit.push(format!("absent {cid} {date} alert_sent={sent}"));
+        let _ = self.run_automations(&Event::AbsentMarked(cid), adapter);
+        Ok(sent)
+    }
+    pub fn consecutive_absences(&self, cid: usize) -> usize {
+        self.attendance.iter().rev().filter(|a| a.contact_id == cid).take_while(|a| !a.present).count()
+    }
+    /// Class/section circular (homework, exam, PTM, notices) with guardrails.
+    pub fn send_class_notice(&mut self, class_name: &str, section: Option<&str>, template: &str,
+        params: &[String], daily_limit: usize, adapter: &mut dyn Adapter) -> Result<usize, String> {
+        let recips = self.class_recipients(class_name, section);
+        if recips.len() > daily_limit { return Err(format!("exceeds daily limit {daily_limit} (quality/messaging tier)")); }
+        let mut sent = 0;
+        for c in &recips {
+            let mut ps = vec![c.name.clone(), c.student.clone()]; ps.extend(params.iter().cloned());
+            adapter.send_template(&c.phone, template, &ps)?; sent += 1;
+        }
+        self.audit.push(format!("class_notice {class_name}/{:?} {template} sent={sent}", section));
+        Ok(sent)
+    }
+    pub fn homework_notice(&mut self, class_name: &str, section: Option<&str>, homework: &str, daily_limit: usize, adapter: &mut dyn Adapter) -> Result<usize, String> {
+        self.send_class_notice(class_name, section, "homework_notice", &[homework.into()], daily_limit, adapter)
+    }
+    pub fn exam_reminder(&mut self, class_name: &str, section: Option<&str>, when: &str, daily_limit: usize, adapter: &mut dyn Adapter) -> Result<usize, String> {
+        self.send_class_notice(class_name, section, "exam_reminder", &[when.into()], daily_limit, adapter)
+    }
+    pub fn ptm_reminder(&mut self, class_name: &str, section: Option<&str>, date: &str, time: &str, daily_limit: usize, adapter: &mut dyn Adapter) -> Result<usize, String> {
+        self.send_class_notice(class_name, section, "ptm_reminder", &[date.into(), time.into()], daily_limit, adapter)
+    }
+    /// Bus delay to parents tagged route:<name>, opted-in only.
+    pub fn transport_delay_notice(&mut self, route: &str, minutes: u32, adapter: &mut dyn Adapter) -> Result<usize, String> {
+        let tag = format!("route:{route}");
+        let recips: Vec<Contact> = self.contacts.iter().filter(|c| c.opted_in && c.tags.contains(&tag)).cloned().collect();
+        let mut sent = 0;
+        for c in &recips { adapter.send_template(&c.phone, "transport_delay", &[c.name.clone(), route.into(), minutes.to_string()])?; sent += 1; }
+        self.audit.push(format!("transport_delay {route} {minutes}m sent={sent}"));
+        Ok(sent)
+    }
+    /// Emergency closure: explicit confirmation required, opted-in only, limit enforced.
+    pub fn emergency_closure(&mut self, reason: &str, confirmed: bool, daily_limit: usize, adapter: &mut dyn Adapter) -> Result<usize, String> {
+        if !confirmed { return Err("emergency closure needs explicit confirmation".into()); }
+        let recips: Vec<Contact> = self.contacts.iter().filter(|c| c.opted_in).cloned().collect();
+        if recips.len() > daily_limit { return Err(format!("exceeds daily limit {daily_limit} (quality/messaging tier)")); }
+        let mut sent = 0;
+        for c in &recips { adapter.send_template(&c.phone, "emergency_closure", &[c.name.clone(), reason.into()])?; sent += 1; }
+        self.audit.push(format!("emergency_closure '{reason}' sent={sent}"));
+        Ok(sent)
+    }
+    pub fn send_fee_receipt(&mut self, fee_id: usize, adapter: &mut dyn Adapter) -> Result<bool, String> {
+        let fee = self.fees.iter().find(|f| f.id == fee_id).cloned().ok_or("fee not found")?;
+        if !fee.paid { return Err("fee not paid yet".into()); }
+        match self.contact(fee.contact_id).cloned() {
+            Some(c) if c.opted_in => { adapter.send_template(&c.phone, "fee_receipt", &[c.name.clone(), format!("{}", fee.amount_inr)])?; Ok(true) }
+            _ => Ok(false),
+        }
     }
 }
 
@@ -445,5 +549,64 @@ mod tests {
         crm.rules.iter_mut().find(|x| x.id == r).unwrap().enabled = false;
         let mut mock = MockAdapter::default();
         assert!(crm.run_automations(&Event::FeeDue(a), &mut mock).is_empty());
+    }
+
+    #[test] fn school_absence_alert_optin_only_and_streak() {
+        let (mut crm, a) = seeded(); crm.seed_school_templates();
+        let mut mock = MockAdapter::default();
+        assert!(!crm.mark_attendance(a, "2026-12-30", false, &mut mock).unwrap()); // no opt-in
+        crm.record_opt_in(a, "admission-form", "school alerts");
+        assert!(crm.mark_attendance(a, "2026-12-31", false, &mut mock).unwrap());
+        assert_eq!(mock.sent.len(), 1); assert!(mock.sent[0].contains("absence_alert"));
+        assert_eq!(crm.consecutive_absences(a), 2);
+        crm.mark_attendance(a, "2027-01-01", true, &mut mock).unwrap();
+        assert_eq!(crm.consecutive_absences(a), 0);
+    }
+    #[test] fn school_class_section_notice_homework_exam_ptm() {
+        let mut crm = Crm::new(); crm.seed_school_templates();
+        for (n, sec, opt) in [("A","B",true),("B","B",true),("C","A",true),("D","B",false)] {
+            let c = crm.add_contact(n, &format!("+91999990010{n}"), vec![], "Stu", "9");
+            crm.set_section(c, sec); if opt { crm.record_opt_in(c, "form", "school alerts"); }
+        }
+        let mut mock = MockAdapter::default();
+        assert_eq!(crm.homework_notice("9", Some("B"), "Maths Ch 5", 250, &mut mock).unwrap(), 2);
+        assert_eq!(crm.exam_reminder("9", None, "5 Jan", 250, &mut mock).unwrap(), 3);
+        assert_eq!(crm.ptm_reminder("9", Some("A"), "10 Jan", "10:00", 250, &mut mock).unwrap(), 1);
+        assert!(crm.homework_notice("9", None, "x", 1, &mut mock).is_err()); // guardrail
+    }
+    #[test] fn school_emergency_closure_needs_confirmation() {
+        let (mut crm, a) = seeded(); crm.seed_school_templates(); crm.record_opt_in(a, "form", "alerts");
+        let mut mock = MockAdapter::default();
+        assert!(crm.emergency_closure("heavy rain", false, 250, &mut mock).is_err());
+        assert!(mock.sent.is_empty());
+        assert_eq!(crm.emergency_closure("heavy rain", true, 250, &mut mock).unwrap(), 1);
+    }
+    #[test] fn school_transport_delay_route_tag_only() {
+        let mut crm = Crm::new(); crm.seed_school_templates();
+        let a = crm.add_contact("A", "+919999900201", vec!["route:R2".into()], "S", "9");
+        let b = crm.add_contact("B", "+919999900202", vec!["route:R5".into()], "T", "9");
+        crm.record_opt_in(a, "form", "alerts"); crm.record_opt_in(b, "form", "alerts");
+        let mut mock = MockAdapter::default();
+        assert_eq!(crm.transport_delay_notice("R2", 20, &mut mock).unwrap(), 1);
+        assert!(mock.sent[0].contains("transport_delay"));
+    }
+    #[test] fn school_fee_receipt_after_payment() {
+        let (mut crm, a) = seeded(); crm.seed_school_templates(); crm.record_opt_in(a, "form", "alerts");
+        let fee = crm.add_fee(a, "2026-11", 1500.0);
+        let mut mock = MockAdapter::default();
+        assert!(crm.send_fee_receipt(fee, &mut mock).is_err());
+        crm.mark_fee_paid(fee, &mut mock);
+        assert!(crm.send_fee_receipt(fee, &mut mock).unwrap());
+        assert!(mock.sent.iter().any(|m| m.contains("fee_receipt")));
+    }
+    #[test] fn school_automation_triggers() {
+        let (mut crm, a) = seeded(); crm.seed_school_templates(); crm.record_opt_in(a, "form", "alerts");
+        crm.add_rule("absent tag", Trigger::AbsentMarked, Action::Tag("absent-today".into()));
+        crm.add_rule("ptm tag", Trigger::PtmScheduled, Action::Tag("ptm-invited".into()));
+        let mut mock = MockAdapter::default();
+        crm.mark_attendance(a, "2026-12-30", false, &mut mock).unwrap();
+        crm.run_automations(&Event::PtmScheduled(a), &mut mock);
+        let tags = &crm.contact(a).unwrap().tags;
+        assert!(tags.contains(&"absent-today".to_string()) && tags.contains(&"ptm-invited".to_string()));
     }
 }
