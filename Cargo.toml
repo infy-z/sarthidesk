@@ -1,0 +1,10 @@
+[package]
+name = "sarthidesk"
+version = "0.1.0"
+edition = "2021"
+description = "SarthiDesk — institute-first WhatsApp CRM, clean-room original in Rust"
+license = "MIT"
+
+[dependencies]
+# Zero dependencies by design: builds offline, single binary.
+# Later milestones may add rusqlite (SQLite), serde_json, and a TLS HTTP client.
